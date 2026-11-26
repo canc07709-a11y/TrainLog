@@ -1188,8 +1188,8 @@ button.primary.saved{background:#2E7D4F}
     if (!pts.length) return '<p class="empty" style="padding:14px 0">这台还没有重量记录。</p>';
     var g = groupPoints(pts), ps = g.pts;
 
-    /* 可横向滑动的曲线：每个点固定占 46px，默认停在最右（最近一次），往左滑看更早 */
-    var H = 158, L = 30, R = 20, T = 30, B = 30, DX = 64;
+    /* 可横向滑动的曲线：点距 40px；日期只在拐点(含首尾/峰谷)下方标，跨年分界补出年份 */
+    var H = 158, L = 30, R = 20, T = 30, B = 30, DX = 40;
     var maxV = 0;
     ps.forEach(function(p){ if (p.v > maxV) maxV = p.v; });
     maxV = Math.max(10, Math.ceil(maxV / 10) * 10);
@@ -1197,8 +1197,6 @@ button.primary.saved{background:#2E7D4F}
     var W = L + (n > 1 ? (n - 1) * DX : 0) + R;
     var X = function(i){ return n <= 1 ? (L + R) : L + i * DX; };
     var Y = function(v){ return H - B - (v / maxV) * (H - T - B); };
-    var dlab = function(p){ var y = Number(p.date.slice(0,4)), m = Number(p.date.slice(5,7));
-      return p.unit === "月" ? (y + "." + m) : (y + "." + m + "." + Number(p.date.slice(8,10))); };
 
     var svg = '<svg class="chart" width="' + W + '" height="' + H +
               '" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMinYMid meet" role="img">';
@@ -1215,15 +1213,28 @@ button.primary.saved{background:#2E7D4F}
       svg += '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
     }
 
-    /* 每个点下方标完整日期（2026.12.16），间距拉到 64px 避免长日期互相叠 */
+    var lastVal = null, lastYear = null;   // 上一个「标过」的重量值 / 标过日期的年份
     ps.forEach(function(p, i){
       var cx = X(i), cy = Y(p.v), above = cy > T + 12;
       var vy = above ? cy - 9 : cy + 15;                      // 重量数字的位置
+      var changed = (lastVal === null || p.v !== lastVal);    // 与上一个标过的值不同 = 有变化
+      var showVal = changed;                                 // 重量只在变化处显示
+      var showDate = changed || i === n - 1;                 // 变化点 + 最末点(平尾也留个日期锚)
       svg += '<g class="pt" data-date="' + p.date + '" data-v="' + p.v + '">';
       svg +=   '<circle class="cdot" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="2.6" fill="' + color + '"/>';
-      svg +=   '<text class="cval" x="' + cx.toFixed(1) + '" y="' + vy.toFixed(1) + '" text-anchor="middle">' + p.v + '</text>';
-      svg +=   '<line class="tick" x1="' + cx.toFixed(1) + '" y1="' + (H - B + 2) + '" x2="' + cx.toFixed(1) + '" y2="' + (H - 14) + '"/>';
-      svg +=   '<text class="bdate" x="' + cx.toFixed(1) + '" y="' + (H - 5) + '" text-anchor="middle">' + dlab(p) + '</text>';
+      if (showVal){
+        svg +=   '<text class="cval" x="' + cx.toFixed(1) + '" y="' + vy.toFixed(1) + '" text-anchor="middle">' + p.v + '</text>';
+        lastVal = p.v;
+      }
+      if (showDate){
+        var y = Number(p.date.slice(0,4)), m = Number(p.date.slice(5,7)), dd = Number(p.date.slice(8,10));
+        var withYear = (y !== lastYear);                       // 跨年(或第一个标日期的点)补年份
+        var base = p.unit === "月" ? (m) : (m + "." + dd);     // 按月合并只到月
+        svg +=   '<line class="tick" x1="' + cx.toFixed(1) + '" y1="' + (H - B + 2) + '" x2="' + cx.toFixed(1) + '" y2="' + (H - 14) + '"/>';
+        svg +=   '<text class="bdate" x="' + cx.toFixed(1) + '" y="' + (H - 5) + '" text-anchor="middle">' +
+                 (withYear ? (y + "." + base) : base) + '</text>';
+        lastYear = y;
+      }
       svg += '</g>';
     });
 
