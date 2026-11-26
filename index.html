@@ -267,6 +267,8 @@ button.primary.saved{background:#2E7D4F}
 .chart .pt{cursor:pointer}
 .chart .pt.on .cring{opacity:1}
 .chart .pt.on .cdate{opacity:1;fill:var(--ink);font-weight:600}
+.chart .tick{stroke:var(--line);stroke-width:.8}
+.chart .bdate{font-size:8px;fill:var(--ink3);font-variant-numeric:tabular-nums}
 
 /* ---------- 破纪录提示 ---------- */
 .toast{position:fixed;top:14px;left:50%;z-index:80;max-width:min(440px,calc(100% - 16px));
@@ -1216,6 +1218,18 @@ button.primary.saved{background:#2E7D4F}
       svg += '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
     }
 
+    /* 拐点：局部最高/最低（含首尾中比邻点高/低的）；这些点的日期默认显示在下方，其余点击才显示 */
+    var tp = [];
+    for (var ti=0; ti<n; ti++){
+      var v = ps[ti].v, pv = ti>0 ? ps[ti-1].v : null, nv = ti<n-1 ? ps[ti+1].v : null;
+      var peak, trough;
+      if (pv === null && nv === null){ peak = trough = true; }       // 单点
+      else if (pv === null){ peak = v > nv; trough = v < nv; }        // 首
+      else if (nv === null){ peak = v > pv; trough = v < pv; }        // 尾
+      else { peak = v > pv && v > nv; trough = v < pv && v < nv; }    // 中间
+      tp[ti] = peak || trough;
+    }
+
     /* 每个点：圆点 + 点击用的透明命中区；默认就标重量数字，点一下再补出日期 */
     ps.forEach(function(p, i){
       var cx = X(i), cy = Y(p.v), above = cy > T + 12;
@@ -1226,13 +1240,16 @@ button.primary.saved{background:#2E7D4F}
       svg +=   '<circle class="cdot" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="2.6" fill="' + color + '"/>';
       svg +=   '<text class="cval" x="' + cx.toFixed(1) + '" y="' + vy.toFixed(1) + '" text-anchor="middle">' + p.v + '</text>';
       svg +=   '<text class="cdate" x="' + cx.toFixed(1) + '" y="' + dy.toFixed(1) + '" text-anchor="middle">' + dlab(p) + '</text>';
+      if (tp[i]){                                              // 拐点日期常驻下方
+        svg +=   '<line class="tick" x1="' + cx.toFixed(1) + '" y1="' + (H - B + 2) + '" x2="' + cx.toFixed(1) + '" y2="' + (H - 12) + '"/>';
+        svg +=   '<text class="bdate" x="' + cx.toFixed(1) + '" y="' + (H - 5) + '" text-anchor="middle">' + dlab(p) + '</text>';
+      }
       svg +=   '<circle class="chit" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="' + (DX/2) + '" fill="transparent"/>';
       svg += '</g>';
     });
 
     svg += '</svg>';
-    return '<div class="ms-scroll">' + svg + '</div>' +
-           (g.note ? '<p class="ms-note">' + g.note + '</p>' : "");
+    return '<div class="ms-scroll">' + svg + '</div>';
   }
 
   /* ================= 里程碑：一台器械一栏，点开看它自己的重量曲线 ================= */
