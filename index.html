@@ -263,10 +263,6 @@ button.primary.saved{background:#2E7D4F}
 .chart .gl{stroke:var(--line);stroke-width:.7}
 .chart .cdot{transition:r .12s}
 .chart .cval{font-size:9px;font-weight:600}
-.chart .cring,.chart .cdate{opacity:0;transition:opacity .12s}
-.chart .pt{cursor:pointer}
-.chart .pt.on .cring{opacity:1}
-.chart .pt.on .cdate{opacity:1;fill:var(--ink);font-weight:600}
 .chart .tick{stroke:var(--line);stroke-width:.8}
 .chart .bdate{font-size:8px;fill:var(--ink3);font-variant-numeric:tabular-nums}
 
@@ -1193,7 +1189,7 @@ button.primary.saved{background:#2E7D4F}
     var g = groupPoints(pts), ps = g.pts;
 
     /* 可横向滑动的曲线：每个点固定占 46px，默认停在最右（最近一次），往左滑看更早 */
-    var H = 150, L = 30, R = 14, T = 30, B = 24, DX = 46;
+    var H = 158, L = 30, R = 20, T = 30, B = 30, DX = 64;
     var maxV = 0;
     ps.forEach(function(p){ if (p.v > maxV) maxV = p.v; });
     maxV = Math.max(10, Math.ceil(maxV / 10) * 10);
@@ -1201,7 +1197,8 @@ button.primary.saved{background:#2E7D4F}
     var W = L + (n > 1 ? (n - 1) * DX : 0) + R;
     var X = function(i){ return n <= 1 ? (L + R) : L + i * DX; };
     var Y = function(v){ return H - B - (v / maxV) * (H - T - B); };
-    var dlab = function(p){ return p.unit === "月" ? Number(p.date.slice(5,7)) + "月" : md2(p.date); };
+    var dlab = function(p){ var y = Number(p.date.slice(0,4)), m = Number(p.date.slice(5,7));
+      return p.unit === "月" ? (y + "." + m) : (y + "." + m + "." + Number(p.date.slice(8,10))); };
 
     var svg = '<svg class="chart" width="' + W + '" height="' + H +
               '" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMinYMid meet" role="img">';
@@ -1218,33 +1215,15 @@ button.primary.saved{background:#2E7D4F}
       svg += '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
     }
 
-    /* 拐点：局部最高/最低（含首尾中比邻点高/低的）；这些点的日期默认显示在下方，其余点击才显示 */
-    var tp = [];
-    for (var ti=0; ti<n; ti++){
-      var v = ps[ti].v, pv = ti>0 ? ps[ti-1].v : null, nv = ti<n-1 ? ps[ti+1].v : null;
-      var peak, trough;
-      if (pv === null && nv === null){ peak = trough = true; }       // 单点
-      else if (pv === null){ peak = v > nv; trough = v < nv; }        // 首
-      else if (nv === null){ peak = v > pv; trough = v < pv; }        // 尾
-      else { peak = v > pv && v > nv; trough = v < pv && v < nv; }    // 中间
-      tp[ti] = peak || trough;
-    }
-
-    /* 每个点：圆点 + 点击用的透明命中区；默认就标重量数字，点一下再补出日期 */
+    /* 每个点下方标完整日期（2026.12.16），间距拉到 64px 避免长日期互相叠 */
     ps.forEach(function(p, i){
       var cx = X(i), cy = Y(p.v), above = cy > T + 12;
       var vy = above ? cy - 9 : cy + 15;                      // 重量数字的位置
-      var dy = above ? cy - 20 : cy + 26;                     // 日期（点击才显示）的位置
       svg += '<g class="pt" data-date="' + p.date + '" data-v="' + p.v + '">';
-      svg +=   '<circle class="cring" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="5.5" fill="none" stroke="' + color + '" stroke-width="2"/>';
       svg +=   '<circle class="cdot" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="2.6" fill="' + color + '"/>';
       svg +=   '<text class="cval" x="' + cx.toFixed(1) + '" y="' + vy.toFixed(1) + '" text-anchor="middle">' + p.v + '</text>';
-      svg +=   '<text class="cdate" x="' + cx.toFixed(1) + '" y="' + dy.toFixed(1) + '" text-anchor="middle">' + dlab(p) + '</text>';
-      if (tp[i]){                                              // 拐点日期常驻下方
-        svg +=   '<line class="tick" x1="' + cx.toFixed(1) + '" y1="' + (H - B + 2) + '" x2="' + cx.toFixed(1) + '" y2="' + (H - 12) + '"/>';
-        svg +=   '<text class="bdate" x="' + cx.toFixed(1) + '" y="' + (H - 5) + '" text-anchor="middle">' + dlab(p) + '</text>';
-      }
-      svg +=   '<circle class="chit" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="' + (DX/2) + '" fill="transparent"/>';
+      svg +=   '<line class="tick" x1="' + cx.toFixed(1) + '" y1="' + (H - B + 2) + '" x2="' + cx.toFixed(1) + '" y2="' + (H - 14) + '"/>';
+      svg +=   '<text class="bdate" x="' + cx.toFixed(1) + '" y="' + (H - 5) + '" text-anchor="middle">' + dlab(p) + '</text>';
       svg += '</g>';
     });
 
@@ -1446,16 +1425,6 @@ button.primary.saved{background:#2E7D4F}
       if (sc) sc.scrollLeft = sc.scrollWidth;          // 默认停在最右（最近一次）
     }
   }, true);
-
-  /* 点曲线上某个点：显示/收起那天的日期（重量默认就标着） */
-  $("#milestones").addEventListener("click", function(e){
-    var pt = e.target.closest ? e.target.closest(".pt") : null;
-    if (!pt) return;
-    var was = pt.classList.contains("on");
-    var sc = pt.closest(".ms-scroll");
-    if (sc) [].forEach.call(sc.querySelectorAll(".pt.on"), function(x){ x.classList.remove("on"); });
-    if (!was) pt.classList.add("on");
-  });
 
   $("#logs").addEventListener("click", function(e){
     var x = closestByClass(e.target, "del-x");
