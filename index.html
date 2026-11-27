@@ -431,6 +431,27 @@ button.primary.saved{background:#2E7D4F}
       </div>
       <p class="hint" id="dataMsg">记录存在这台设备的浏览器里。换了手机或清了缓存，用导出的文件导回来就行。</p>
     </div>
+
+    <div class="block" id="cloudBlock">
+      <p class="label">云同步（多设备）</p>
+      <div id="cloudLogin">
+        <input id="cloudEmail" type="email" placeholder="邮箱" autocomplete="off"
+               style="width:100%;box-sizing:border-box;margin:5px 0;padding:9px 10px;border:1px solid #d4d8dd;border-radius:8px;font:inherit;background:#fbfbfc">
+        <input id="cloudPw" type="password" placeholder="密码（≥6位）" autocomplete="off"
+               style="width:100%;box-sizing:border-box;margin:0 0 6px;padding:9px 10px;border:1px solid #d4d8dd;border-radius:8px;font:inherit;background:#fbfbfc">
+        <div class="data-actions">
+          <button class="ghost" type="button" id="cloudSignIn">登录</button>
+          <button class="ghost" type="button" id="cloudSignUp">注册</button>
+        </div>
+      </div>
+      <div id="cloudStatus" hidden>
+        <div class="data-actions">
+          <button class="ghost" type="button" id="cloudNow">立即同步</button>
+          <button class="ghost" type="button" id="cloudOut">退出</button>
+        </div>
+      </div>
+      <p class="hint" id="cloudState"></p>
+    </div>
   </section>
 
 </main>
@@ -643,7 +664,7 @@ button.primary.saved{background:#2E7D4F}
     $("#today").textContent = (d.getMonth()+1)+"月"+d.getDate()+"日 星期"+w;
   })();
 
-  function saveAll(){ store.set("workouts",workouts); store.set("custom",custom); }
+  function saveAll(){ store.set("workouts",workouts); store.set("custom",custom); if (typeof schedulePush==="function") schedulePush(); }
   function findDate(k){ for(var i=0;i<workouts.length;i++) if(workouts[i].date===k) return workouts[i]; return null; }
   function findToday(){ return findDate(TODAY); }
   function mdOf(k){ return Number(k.slice(5,7)) + "月" + Number(k.slice(8,10)) + "日"; }
@@ -1968,6 +1989,106 @@ button.primary.saved{background:#2E7D4F}
   renderLibrary();
   syncEntry();
   renderStats();
+
+  /* ================= 云同步（Supabase · 原生 fetch · 零依赖） ================= */
+  var SB_URL = "https://sdgmzbkqmssuehitlvnu.supabase.co";
+  var SB_KEY = "sb_publishable_lP2yzXJ-fjia6I63e1XBlw_jkR6431m";
+  var SB_SK  = "sb_session";
+
+  function sbGet(k,def){ try{ var v=JSON.parse(localStorage.getItem(k)); return v===null?def:v; }catch(e){ return def; } }
+  function sbSession(){ return sbGet(SB_SK, null); }
+  function sbSetSession(s){ try{ localStorage.setItem(SB_SK, JSON.stringify(s)); }catch(e){} }
+  function sbDrop(){ try{ localStorage.removeItem(SB_SK); }catch(e){} }
+  function sbAuthH(extra){ var h={ apikey:SB_KEY, "Content-Type":"application/json" }; var s=sbSession(); if(s&&s.access_token) h.Authorization="Bearer "+s.access_token; for(var k in extra) h[k]=extra[k]; return h; }
+  function sbErr(d){ return (d&&(d.error_msg||d.error||d.msg||d.message))||"未知错误"; }
+  function sbRefresh(){
+    var s=sbSession(); if(!s||!s.refresh_token) return Promise.resolve();
+    return fetch(SB_URL+"/auth/v1/token?grant_type=refresh_token", { method:"POST", headers:{ apikey:SB_KEY, "Content-Type":"application/json" }, body: JSON.stringify({ refresh_token:s.refresh_token }) })
+      .then(function(r){ return r.json(); })
+      .then(function(d){ if(d&&d.access_token) sbSetSession({ access_token:d.access_token, refresh_token:d.refresh_token||s.refresh_token, user_id:(d.user&&d.user.id)||s.user_id, expires_at: Date.now()+(d.expires_in||3600)*1000 }); })
+      .catch(function(){});
+  }
+  function sbEnsureFresh(){ var s=sbSession(); if(!s) return Promise.resolve(); if(!s.expires_at || s.expires_at < Date.now()+60000) return sbRefresh(); return Promise.resolve(); }
+  function setCloudState(t){ var e=$("#cloudState"); if(e) e.textContent=t; }
+
+  function sbLocalPayload(){ return { workouts: workouts, custom: custom, migrations: sbGet("migrations",[]) }; }
+
+  function sbMerge(remote){
+    var changed=false;
+    var rws = remote && Array.isArray(remote.workouts) ? remote.workouts : [];
+    var byDate={}; workouts.forEach(function(w){ if(w&&w.date) byDate[w.date]=w; });
+    rws.forEach(function(w){ if(w&&w.date&&!byDate[w.date]){ workouts.push(w); byDate[w.date]=w; changed=true; } });
+    var rc = remote && Array.isArray(remote.custom) ? remote.custom : [];
+    rc.forEach(function(m){ if(m && custom.indexOf(m)<0){ custom.push(m); if(!PLACE_OF[m]) PLACE_OF[m]="其他"; changed=true; } });
+    if(changed){ workouts.sort(function(a,b){ return a.date<b.date?-1:a.date>b.date?1:0; }); saveAll(); renderLibrary(); renderStats(); }
+    return changed;
+  }
+
+  function sbPullOnce(){
+    var s=sbSession(); if(!s) return Promise.resolve();
+    var t0=Date.now();
+    return fetch(SB_URL+"/rest/v1/sync_data?select=payload,updated_at&user_id=eq."+encodeURIComponent(s.user_id), { headers: sbAuthH() })
+      .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
+      .then(function(rows){
+        if(rows&&rows.length) sbMerge(rows[0].payload);
+        setCloudState("已同步 · 约 " + (Math.round((Date.now()-t0)/100)/10) + "s · " + workouts.length + " 天记录");
+      })
+      .catch(function(e){ setCloudState("同步失败（记录仍存本地）：" + e.message); });
+  }
+  function sbPull(){ return sbEnsureFresh().then(function(){ return sbPullOnce(); }); }
+
+  var sbPushT=null;
+  function schedulePush(){ var s=sbSession(); if(!s) return; clearTimeout(sbPushT); sbPushT=setTimeout(function(){ sbPush(); }, 1500); }
+  function sbPushOnce(){
+    var s=sbSession(); if(!s) return Promise.resolve();
+    var row=[{ user_id:s.user_id, payload:sbLocalPayload(), updated_at:new Date().toISOString() }];
+    function doPush(){ return fetch(SB_URL+"/rest/v1/sync_data", { method:"POST", headers: sbAuthH({ Prefer:"resolution=merge-duplicates" }), body: JSON.stringify(row) }); }
+    return doPush()
+      .then(function(r){ if(r.status===401) return sbRefresh().then(doPush); if(!r.ok) throw new Error("HTTP "+r.status); setCloudState("已上传 "+workouts.length+" 天"); })
+      .catch(function(e){ setCloudState("上传失败（记录仍存本地）：" + e.message); });
+  }
+  function sbPush(){ return sbEnsureFresh().then(sbPushOnce); }
+
+  function setCloudUI(logged){
+    var lo=$("#cloudLogin"), st=$("#cloudStatus");
+    if(lo) lo.hidden = !!logged;
+    if(st) st.hidden = !logged;
+  }
+
+  function sbDoAuth(kind){
+    var em=$("#cloudEmail").value.trim(), pw=$("#cloudPw").value;
+    if(!em||!pw){ setCloudState("先填邮箱和密码。"); return; }
+    setCloudState("处理中…");
+    var path = kind==="signup" ? "/auth/v1/signup" : "/auth/v1/token?grant_type=password";
+    fetch(SB_URL+path, { method:"POST", headers:{ apikey:SB_KEY, "Content-Type":"application/json" }, body: JSON.stringify({ email:em, password:pw }) })
+      .then(function(r){ return r.json().then(function(d){ return { ok:r.ok, d:d }; }); })
+      .then(function(res){
+        if(!res.ok){ setCloudState((kind==="signup"?"注册":"登录")+"失败："+sbErr(res.d)); return; }
+        var d=res.d;
+        if(d&&d.access_token){
+          sbSetSession({ access_token:d.access_token, refresh_token:d.refresh_token, user_id:d.user.id, expires_at: Date.now() + (d.expires_in||3600)*1000 });
+          setCloudUI(true);
+          sbPull().then(sbPush);          // 先拉云端合并，再把本地整包推上去（含旧数据迁移上云）
+        } else if(kind==="signup"){
+          setCloudState("注册已提交，但需去邮箱点确认才能登录（建议在后台关掉 Confirm email）。");
+        } else {
+          setCloudState("登录返回异常："+sbErr(d));
+        }
+      })
+      .catch(function(e){ setCloudState("网络错误："+e.message+"（没网也能继续记录，联网后再同步）"); });
+  }
+
+  function sbInit(){
+    var s=sbSession();
+    if(s){ setCloudUI(true); sbPull(); }
+    else { setCloudUI(false); setCloudState("未登录：填邮箱登录即可在多台设备自动同步。"); }
+  }
+
+  $("#cloudSignIn").addEventListener("click", function(){ sbDoAuth("signin"); });
+  $("#cloudSignUp").addEventListener("click", function(){ sbDoAuth("signup"); });
+  $("#cloudNow").addEventListener("click", function(){ setCloudState("同步中…"); sbPull().then(sbPush); });
+  $("#cloudOut").addEventListener("click", function(){ sbDrop(); setCloudUI(false); setCloudState("已退出。本地记录仍在。"); });
+  sbInit();
 })();
 </script>
 <script>
