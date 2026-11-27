@@ -1348,6 +1348,7 @@ button.primary.saved{background:#2E7D4F}
 
   function removeDay(date){
     workouts = workouts.filter(function(w){ return w.date !== date; });
+    if (typeof sbMarkDeleted==="function") sbMarkDeleted(date, "*");
     saveAll();
     afterDataChange(date);
   }
@@ -1356,7 +1357,9 @@ button.primary.saved{background:#2E7D4F}
     var w = null;
     workouts.forEach(function(x){ if (x.date === date) w = x; });
     if (!w || !w.items) return;
+    var nm = w.items[idx] && w.items[idx].name;
     w.items.splice(idx, 1);
+    if (typeof sbMarkDeleted==="function" && nm) sbMarkDeleted(date, nm);
     if (!w.items.length){ removeDay(date); return; }   // 删空了就整天删掉
     saveAll();
     afterDataChange(date);
@@ -1411,6 +1414,7 @@ button.primary.saved{background:#2E7D4F}
     /* 同一天里从后往前删，索引才不会错位 */
     hits.sort(function(a, b){ return a.date === b.date ? b.idx - a.idx : (a.date < b.date ? 1 : -1); });
     hits.forEach(function(h){
+      if (typeof sbMarkDeleted==="function" && h.item && h.item.name) sbMarkDeleted(h.date, h.item.name);
       var wk = findDate(h.date);
       if (wk && wk.items && wk.items[h.idx]) wk.items.splice(h.idx, 1);
     });
@@ -2024,13 +2028,22 @@ button.primary.saved{background:#2E7D4F}
   }
   function setCloudState(t){ var e=$("#cloudState"); if(e) e.textContent=t; }
 
-  function sbLocalPayload(){ return { workouts: workouts, custom: custom, migrations: sbGet("migrations",[]) }; }
+  var sbDel = sbGet("sync_del", []);
+  if (!Array.isArray(sbDel)) sbDel = [];
+  function sbMarkDeleted(date, name){ var k=date+"|"+name; if(sbDel.indexOf(k)<0){ sbDel.push(k); try{ localStorage.setItem("sync_del", JSON.stringify(sbDel)); }catch(e){} } }
+  function sbLocalPayload(){ return { workouts: workouts, custom: custom, migrations: sbGet("migrations",[]), deleted: sbDel }; }
 
   var sbSquelch=false;
-  // 器械级合并：同一天按器械名取并集——本地有的保留本地值，本地没有的从云端补进来。
-  // 解决「电脑加A/B、手机加C，同一天两端互相看不到」。
+  // 合并：①记住合并前本地主动项→②并云端墓碑→③解除主动项的墓碑(重新练了)→④并集补对方独有→⑤按墓碑过滤(传播删除)
   function sbMerge(remote){
     var changed=false;
+    var exist={};
+    workouts.forEach(function(w){ if(w&&w.date){ exist[w.date+"|*"]=1; (w.items||[]).forEach(function(it){ if(it&&it.name) exist[w.date+"|"+it.name]=1; }); } });
+    var rdel = remote && Array.isArray(remote.deleted) ? remote.deleted : [];
+    rdel.forEach(function(k){ if(k && sbDel.indexOf(k)<0){ sbDel.push(k); changed=true; } });
+    var before=sbDel.length;
+    sbDel = sbDel.filter(function(k){ return !exist[k]; });   // 本地仍主动保留的项，解除它的删除墓碑
+    if(sbDel.length!==before) changed=true;
     var rws = remote && Array.isArray(remote.workouts) ? remote.workouts : [];
     var byDate={}; workouts.forEach(function(w){ if(w&&w.date) byDate[w.date]=w; });
     rws.forEach(function(rw){
@@ -2043,6 +2056,12 @@ button.primary.saved{background:#2E7D4F}
     });
     var rc = remote && Array.isArray(remote.custom) ? remote.custom : [];
     rc.forEach(function(m){ if(m && custom.indexOf(m)<0){ custom.push(m); if(!PLACE_OF[m]) PLACE_OF[m]="其他"; changed=true; } });
+    var snap=JSON.stringify(workouts);
+    workouts = workouts.filter(function(w){ return w && sbDel.indexOf(w.date+"|*")<0; });
+    workouts.forEach(function(w){ w.items=(w.items||[]).filter(function(it){ return it && sbDel.indexOf(w.date+"|"+it.name)<0; }); });
+    workouts = workouts.filter(function(w){ return w.items && w.items.length>0; });
+    if(JSON.stringify(workouts)!==snap) changed=true;
+    try{ localStorage.setItem("sync_del", JSON.stringify(sbDel)); }catch(e){}
     if(changed){
       workouts.sort(function(a,b){ return a.date<b.date?-1:a.date>b.date?1:0; });
       sbSquelch=true; saveAll(); sbSquelch=false;
