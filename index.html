@@ -2003,12 +2003,25 @@ button.primary.saved{background:#2E7D4F}
   function sbErr(d){ return (d&&(d.error_msg||d.error||d.msg||d.message))||"未知错误"; }
   function sbRefresh(){
     var s=sbSession(); if(!s||!s.refresh_token) return Promise.resolve();
-    return fetch(SB_URL+"/auth/v1/token?grant_type=refresh_token", { method:"POST", headers:{ apikey:SB_KEY, "Content-Type":"application/json" }, body: JSON.stringify({ refresh_token:s.refresh_token }) })
+    return sbFetch(SB_URL+"/auth/v1/token?grant_type=refresh_token", { method:"POST", headers:{ apikey:SB_KEY, "Content-Type":"application/json" }, body: JSON.stringify({ refresh_token:s.refresh_token }) })
       .then(function(r){ return r.json(); })
       .then(function(d){ if(d&&d.access_token) sbSetSession({ access_token:d.access_token, refresh_token:d.refresh_token||s.refresh_token, user_id:(d.user&&d.user.id)||s.user_id, expires_at: Date.now()+(d.expires_in||3600)*1000 }); })
       .catch(function(){});
   }
   function sbEnsureFresh(){ var s=sbSession(); if(!s) return Promise.resolve(); if(!s.expires_at || s.expires_at < Date.now()+60000) return sbRefresh(); return Promise.resolve(); }
+  // 网络层抖动自动重试（国内直连 Supabase 首次冷握手易失败）：最多 tries 次，退避递增
+  function sbFetch(url, opts, tries){
+    tries = tries || 3;
+    var attempt = function(n){
+      return fetch(url, opts).catch(function(e){
+        if (n > 1){
+          return new Promise(function(res){ setTimeout(res, 500*(tries-n+1)); }).then(function(){ return attempt(n-1); });
+        }
+        throw e;
+      });
+    };
+    return attempt(tries);
+  }
   function setCloudState(t){ var e=$("#cloudState"); if(e) e.textContent=t; }
 
   function sbLocalPayload(){ return { workouts: workouts, custom: custom, migrations: sbGet("migrations",[]) }; }
@@ -2027,7 +2040,7 @@ button.primary.saved{background:#2E7D4F}
   function sbPullOnce(){
     var s=sbSession(); if(!s) return Promise.resolve();
     var t0=Date.now();
-    return fetch(SB_URL+"/rest/v1/sync_data?select=payload,updated_at&user_id=eq."+encodeURIComponent(s.user_id), { headers: sbAuthH() })
+    return sbFetch(SB_URL+"/rest/v1/sync_data?select=payload,updated_at&user_id=eq."+encodeURIComponent(s.user_id), { headers: sbAuthH() })
       .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
       .then(function(rows){
         if(rows&&rows.length) sbMerge(rows[0].payload);
@@ -2042,7 +2055,7 @@ button.primary.saved{background:#2E7D4F}
   function sbPushOnce(){
     var s=sbSession(); if(!s) return Promise.resolve();
     var row=[{ user_id:s.user_id, payload:sbLocalPayload(), updated_at:new Date().toISOString() }];
-    function doPush(){ return fetch(SB_URL+"/rest/v1/sync_data", { method:"POST", headers: sbAuthH({ Prefer:"resolution=merge-duplicates" }), body: JSON.stringify(row) }); }
+    function doPush(){ return sbFetch(SB_URL+"/rest/v1/sync_data", { method:"POST", headers: sbAuthH({ Prefer:"resolution=merge-duplicates" }), body: JSON.stringify(row) }); }
     return doPush()
       .then(function(r){ if(r.status===401) return sbRefresh().then(doPush); if(!r.ok) throw new Error("HTTP "+r.status); setCloudState("已上传 "+workouts.length+" 天"); })
       .catch(function(e){ setCloudState("上传失败（记录仍存本地）：" + e.message); });
@@ -2060,7 +2073,7 @@ button.primary.saved{background:#2E7D4F}
     if(!em||!pw){ setCloudState("先填邮箱和密码。"); return; }
     setCloudState("处理中…");
     var path = kind==="signup" ? "/auth/v1/signup" : "/auth/v1/token?grant_type=password";
-    fetch(SB_URL+path, { method:"POST", headers:{ apikey:SB_KEY, "Content-Type":"application/json" }, body: JSON.stringify({ email:em, password:pw }) })
+    sbFetch(SB_URL+path, { method:"POST", headers:{ apikey:SB_KEY, "Content-Type":"application/json" }, body: JSON.stringify({ email:em, password:pw }) })
       .then(function(r){ return r.json().then(function(d){ return { ok:r.ok, d:d }; }); })
       .then(function(res){
         if(!res.ok){ setCloudState((kind==="signup"?"注册":"登录")+"失败："+sbErr(res.d)); return; }
