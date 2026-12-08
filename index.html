@@ -418,6 +418,11 @@ button.primary.saved{background:#2E7D4F}
       </button>
       <div id="managePanel" hidden style="margin-top:14px">
         <input id="manageSearch" type="search" class="search-mini" placeholder="搜器械名，揪出记错的那一项" autocomplete="off">
+        <div id="cleanRow" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0">
+          <label for="cleanDate" style="font-size:12px;color:#6b7280">删除此日期之前的记录：</label>
+          <input id="cleanDate" type="date" style="padding:6px;border:1px solid #d4d8dd;border-radius:6px;font:inherit;background:#fbfbfc">
+          <button class="ghost" type="button" id="cleanGo">删除</button>
+        </div>
         <div id="manageHits"></div>
         <div class="log-list" id="logs" style="margin-top:14px"></div>
       </div>
@@ -1537,6 +1542,7 @@ button.primary.saved{background:#2E7D4F}
   /* ================= 保存 ================= */
   $("#save").addEventListener("click", function(){
     capture();
+    var utN = Date.now();
     var items = picked.map(function(name){
       if (cardioFields(name)){
         var c = {}, src = draftCardio[name] || {};
@@ -1544,12 +1550,12 @@ button.primary.saved{background:#2E7D4F}
           var v = src[k];
           if (v !== "" && v != null) c[k] = Number(v) || v;
         });
-        return { name: name, sets: [], cardio: c };
+        return { name: name, sets: [], cardio: c, ut: utN };
       }
       var rows = (draft[name]||[]).map(function(x){
         return { w: Number(x.w)||0, s: Number(x.s)||0, r: Number(x.r)||0 };
       }).filter(function(x){ return x.w || x.s || x.r; });
-      return { name: name, sets: rows };
+      return { name: name, sets: rows, ut: utN };
     });
     var hits = (editingDate === TODAY) ? newRecords(items) : [];   // 补录历史时不做破纪录
     var t = new Date();
@@ -1941,6 +1947,8 @@ button.primary.saved{background:#2E7D4F}
         ws.forEach(function(w){
           if (!w || !w.date) return;
           if (!byDate[w.date]) added++;
+          var impUt = Date.now();
+          (w.items||[]).forEach(function(it){ if(it && it.ut==null) it.ut=impUt; });
           byDate[w.date] = w;
         });
         workouts = Object.keys(byDate).map(function(k){ return byDate[k]; });
@@ -2028,37 +2036,37 @@ button.primary.saved{background:#2E7D4F}
   }
   function setCloudState(t){ var e=$("#cloudState"); if(e) e.textContent=t; }
 
-  var sbDel = sbGet("sync_del", []);
-  if (!Array.isArray(sbDel)) sbDel = [];
-  function sbMarkDeleted(date, name){ var k=date+"|"+name; if(sbDel.indexOf(k)<0){ sbDel.push(k); try{ localStorage.setItem("sync_del", JSON.stringify(sbDel)); }catch(e){} } }
+  var sbDel = sbGet("sync_del", {});
+  if (!sbDel || typeof sbDel !== "object" || Array.isArray(sbDel)) sbDel = {};
+  function sbMarkDeleted(date, name){ var k=date+"|"+name; var t=Date.now(); if(sbDel[k]==null || t>sbDel[k]) sbDel[k]=t; try{ localStorage.setItem("sync_del", JSON.stringify(sbDel)); }catch(e){} }
   function sbLocalPayload(){ return { workouts: workouts, custom: custom, migrations: sbGet("migrations",[]), deleted: sbDel }; }
 
   var sbSquelch=false;
-  // 合并：①记住合并前本地主动项→②并云端墓碑→③解除主动项的墓碑(重新练了)→④并集补对方独有→⑤按墓碑过滤(传播删除)
+  function itemUt(it){ return (it && typeof it.ut==="number") ? it.ut : 0; }
+  // 按"最后变更时间"合并：加/改用 item.ut，删除用墓碑时间(强制盖过旧的加)，重新练 item.ut 推更新故复活
   function sbMerge(remote){
     var changed=false;
-    var exist={};
-    workouts.forEach(function(w){ if(w&&w.date){ exist[w.date+"|*"]=1; (w.items||[]).forEach(function(it){ if(it&&it.name) exist[w.date+"|"+it.name]=1; }); } });
-    var rdel = remote && Array.isArray(remote.deleted) ? remote.deleted : [];
-    rdel.forEach(function(k){ if(k && sbDel.indexOf(k)<0){ sbDel.push(k); changed=true; } });
-    var before=sbDel.length;
-    sbDel = sbDel.filter(function(k){ return !exist[k]; });   // 本地仍主动保留的项，解除它的删除墓碑
-    if(sbDel.length!==before) changed=true;
+    var rdel = (remote && remote.deleted && typeof remote.deleted==="object") ? remote.deleted : {};
+    Object.keys(rdel).forEach(function(k){ if(sbDel[k]==null || rdel[k]>sbDel[k]){ sbDel[k]=rdel[k]; changed=true; } });
     var rws = remote && Array.isArray(remote.workouts) ? remote.workouts : [];
     var byDate={}; workouts.forEach(function(w){ if(w&&w.date) byDate[w.date]=w; });
     rws.forEach(function(rw){
       if(!rw||!rw.date) return;
       var lw=byDate[rw.date];
       if(!lw){ workouts.push(rw); byDate[rw.date]=rw; changed=true; return; }
-      lw.items = lw.items||[]; rw.items = rw.items||[];
-      var have={}; lw.items.forEach(function(it){ if(it&&it.name) have[it.name]=1; });
-      rw.items.forEach(function(it){ if(it&&it.name&&!have[it.name]){ lw.items.push(it); have[it.name]=1; changed=true; } });
+      lw.items = lw.items||[];
+      var idx={}; lw.items.forEach(function(it){ if(it&&it.name) idx[it.name]=it; });
+      (rw.items||[]).forEach(function(it){
+        if(!it||!it.name) return;
+        var mine=idx[it.name];
+        if(!mine){ lw.items.push(it); idx[it.name]=it; changed=true; }
+        else if(itemUt(it) > itemUt(mine)){ var j=lw.items.indexOf(mine); lw.items[j]=it; idx[it.name]=it; changed=true; }
+      });
     });
     var rc = remote && Array.isArray(remote.custom) ? remote.custom : [];
     rc.forEach(function(m){ if(m && custom.indexOf(m)<0){ custom.push(m); if(!PLACE_OF[m]) PLACE_OF[m]="其他"; changed=true; } });
     var snap=JSON.stringify(workouts);
-    workouts = workouts.filter(function(w){ return w && sbDel.indexOf(w.date+"|*")<0; });
-    workouts.forEach(function(w){ w.items=(w.items||[]).filter(function(it){ return it && sbDel.indexOf(w.date+"|"+it.name)<0; }); });
+    workouts.forEach(function(w){ w.items=(w.items||[]).filter(function(it){ var t=sbDel[w.date+"|"+it.name]; var d=sbDel[w.date+"|*"]; return !((d!=null && d>=itemUt(it)) || (t!=null && t>=itemUt(it))); }); });
     workouts = workouts.filter(function(w){ return w.items && w.items.length>0; });
     if(JSON.stringify(workouts)!==snap) changed=true;
     try{ localStorage.setItem("sync_del", JSON.stringify(sbDel)); }catch(e){}
@@ -2141,6 +2149,19 @@ button.primary.saved{background:#2E7D4F}
   $("#cloudSignUp").addEventListener("click", function(){ sbDoAuth("signup"); });
   $("#cloudNow").addEventListener("click", function(){ setCloudState("同步中…"); sbPush(); });
   $("#cloudOut").addEventListener("click", function(){ sbDrop(); setCloudUI(false); setCloudState("已退出。本地记录仍在。"); });
+  $("#cleanGo").addEventListener("click", function(){
+    var cut = $("#cleanDate").value;
+    if (!cut){ setMsg("先选一个日期，再点删除。"); return; }
+    var n = workouts.filter(function(w){ return w && w.date && w.date < cut; }).length;
+    if (!n){ setMsg(cut + " 之前没有记录。"); return; }
+    armConfirm(this, "确定删 " + n + " 天?", function(){
+      workouts.forEach(function(w){ if (w && w.date && w.date < cut && typeof sbMarkDeleted==="function") sbMarkDeleted(w.date, "*"); });
+      workouts = workouts.filter(function(w){ return !(w && w.date && w.date < cut); });
+      saveAll();
+      renderLibrary(); renderStats();
+      setMsg("已删除 " + n + " 天（" + cut + " 之前）。同步后云端和另一台也会清掉。");
+    });
+  });
   sbInit();
 })();
 </script>
