@@ -1214,6 +1214,13 @@ button.primary.saved{background:#2E7D4F}
     if (!pts.length) return '<p class="empty" style="padding:14px 0">这台还没有重量记录。</p>';
     var g = groupPoints(pts), ps = g.pts;
 
+    /* 只练过 1 次：不画空坐标系（否则孤点被甩到边角、像坏图），直接给一句干净文字 */
+    if (ps.length === 1){
+      var p0 = ps[0];
+      var mm = Number(p0.date.slice(5,7)), d0 = Number(p0.date.slice(8,10));
+      return '<div style="padding:10px 4px;font-size:13px;color:#3a3f45">只练过 1 次（' + mm + '.' + d0 + '）· MAX ' + p0.v + ' kg</div>';
+    }
+
     /* 可横向滑动的曲线：点距 40px；日期只在拐点(含首尾/峰谷)下方标，跨年分界补出年份 */
     var H = 158, L = 30, R = 20, T = 30, B = 30, DX = 40;
     var maxV = 0;
@@ -2083,31 +2090,50 @@ button.primary.saved{background:#2E7D4F}
     var s=sbSession(); if(!s) return Promise.resolve(null);
     return sbFetch(SB_URL+"/rest/v1/sync_data?select=payload,updated_at&user_id=eq."+encodeURIComponent(s.user_id), { headers: sbAuthH() })
       .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
-      .then(function(rows){ return (rows&&rows.length)? rows[0].payload : null; });
+      .then(function(rows){ return (rows&&rows.length)? rows[0] : null; });   // 返回整行 {payload, updated_at}，updated_at 作 CAS 版本号
   }
   function sbPull(){
     var s=sbSession(); if(!s) return Promise.resolve();
     var t0=Date.now();
-    return sbEnsureFresh().then(sbFetchRemote).then(function(payload){
-      if(payload) sbMerge(payload);
+    return sbEnsureFresh().then(sbFetchRemote).then(function(row){
+      if(row && row.payload) sbMerge(row.payload);
       setCloudState("已同步 · 约 " + (Math.round((Date.now()-t0)/100)/10) + "s · " + workouts.length + " 天记录");
     }).catch(function(e){ setCloudState("同步失败（记录仍存本地）：" + e.message); });
   }
 
   var sbPushT=null;
   function schedulePush(){ if(sbSquelch) return; var s=sbSession(); if(!s) return; clearTimeout(sbPushT); sbPushT=setTimeout(sbPush, 1200); }
-  // 读-合并-写：上传前先拿云端当前内容并入本地，再把「并集」整包写回 → 杜绝整包覆盖丢对方数据
+  function sbDelay(ms){ return new Promise(function(res){ setTimeout(res, ms); }); }
+  var sbPushing=false, sbPushAgain=false;
+  // 乐观并发(CAS)+冲突重试+同端防重入：写时校验「我读到的那一版」(updated_at)没被别的设备改过；改过→重读合并再写，杜绝 lost update
   function sbPush(){
     var s=sbSession(); if(!s) return Promise.resolve();
+    if (sbPushing){ sbPushAgain = true; return Promise.resolve(); }   // 正在推→记一笔，本轮结束后补推(纳入期间改动)
+    sbPushing = true;
     var t0=Date.now();
-    return sbEnsureFresh().then(sbFetchRemote).then(function(payload){
-      if(payload) sbMerge(payload);
-      var row=[{ user_id:s.user_id, payload:sbLocalPayload(), updated_at:new Date().toISOString() }];
-      function doPut(){ return sbFetch(SB_URL+"/rest/v1/sync_data", { method:"POST", headers: sbAuthH({ Prefer:"resolution=merge-duplicates" }), body: JSON.stringify(row) }); }
-      return doPut().then(function(r){ if(r.status===401) return sbRefresh().then(doPut); if(!r.ok) throw new Error("HTTP "+r.status); });
-    }).then(function(){
-      setCloudState("已同步 · 约 " + (Math.round((Date.now()-t0)/100)/10) + "s · " + workouts.length + " 天");
-    }).catch(function(e){ setCloudState("上传失败（记录仍存本地）：" + e.message); });
+    function doStep(i){
+      return sbEnsureFresh().then(sbFetchRemote).then(function(row){
+        if(row && row.payload) sbMerge(row.payload);                   // 先把云端最新(含对端)并入本地
+        var newRev=new Date().toISOString(), out=sbLocalPayload();
+        if(!row){                                                      // 首次：直接 upsert 建本行
+          return sbFetch(SB_URL+"/rest/v1/sync_data", { method:"POST", headers: sbAuthH({ Prefer:"resolution=merge-duplicates" }), body: JSON.stringify([{ user_id:s.user_id, payload:out, updated_at:newRev }]) })
+            .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return true; });
+        }
+        var q=SB_URL+"/rest/v1/sync_data?user_id=eq."+encodeURIComponent(s.user_id)+"&updated_at=eq."+encodeURIComponent(row.updated_at);
+        return sbFetch(q, { method:"PATCH", headers: sbAuthH({ Prefer:"return=representation" }), body: JSON.stringify({ payload:out, updated_at:newRev }) })
+          .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
+          .then(function(arr){ return !!(arr && arr.length>0); });     // 命中=写入成功；空数组=别人改过=冲突
+      }).then(function(ok){
+        if(ok) return true;
+        if(i+1 < 5) return sbDelay(250*(i+1)).then(function(){ return doStep(i+1); });   // 冲突→退避后重读合并再写
+        return false;                                                   // 连续冲突放弃本轮(本地已存,下轮保存/手动再同步)
+      });
+    }
+    return doStep(0).then(function(ok){
+      sbPushing=false;
+      setCloudState((ok?"已同步 · 约 ":"已重试未收敛 · 约 ") + (Math.round((Date.now()-t0)/100)/10) + "s · " + workouts.length + " 天");
+      if (sbPushAgain){ sbPushAgain=false; return sbPush(); }           // 期间又有改动→补推一轮
+    }).catch(function(e){ sbPushing=false; sbPushAgain=false; setCloudState("上传失败（记录仍存本地）：" + e.message); });
   }
 
   function setCloudUI(logged){
